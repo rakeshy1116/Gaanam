@@ -3,3 +3,5 @@ node_modules
 build/
 .flask/
 cypress/cypress.env.json
+.env
+*.env

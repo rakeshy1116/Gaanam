@@ -1,3 +1,4 @@
+import os
 import requests
 import urllib.parse
 import heapq
@@ -10,19 +11,14 @@ from dynamodb_util import *
 from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
 
 app = Flask(__name__)
-app.secret_key = '18ea1408a5c87b8d120e9e5426dc79f56899a637433b88d43211973e1fd5f9c9'
+app.secret_key = os.environ.get('FLASK_SECRET_KEY')
 cors = CORS(app)
 app.config['CORS_HEADERS'] = 'Content-Type'
 
-CLIENT_ID = 'dd1c295a293049a5970541fbf9a4f615'
-CLIENT_SECRET = '703c5ce72af34e95b926b9c6b81d7fec'
-REDIRECT_URI = 'http://127.0.0.1:5000/callback'
-# REDIRECT_URI = 'https://13.59.32.217/callback'
-
-# CLIENT_ID = '8f72e8cf8eea4ea88025d9ae2782205a'
-# CLIENT_SECRET = '72fff3f612d14669b5a04175f1d3983d'
-# REDIRECT_URI = 'http://13.59.32.217/callback'
-# REDIRECT_URI = 'http://localhost:3001/dashboard'
+CLIENT_ID = os.environ.get('SPOTIFY_CLIENT_ID')
+CLIENT_SECRET = os.environ.get('SPOTIFY_CLIENT_SECRET')
+REDIRECT_URI = os.environ.get('SPOTIFY_REDIRECT_URI', 'http://127.0.0.1:5000/callback')
+FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
 
 AUTH_URL = 'https://accounts.spotify.com/authorize'
 TOKEN_URL = 'https://accounts.spotify.com/api/token'
@@ -79,7 +75,7 @@ def callback():
         }
         send_message(queue_msg_body)
         # return redirect('https://frontend.d3m1pixii726l5.amplifyapp.com/dashboard?user_id='+user_id)
-        return redirect('http://localhost:3000/dashboard?user_id='+user_id)
+        return redirect(FRONTEND_URL+'/dashboard?user_id='+user_id)
     
 def get_user(token):
     headers = {

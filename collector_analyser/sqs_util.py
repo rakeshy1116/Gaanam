@@ -1,9 +1,10 @@
+import os
 import boto3
 import json
 
 # Create SQS client
-sqs = boto3.client('sqs',region_name="us-east-2")
-queue_url = 'https://sqs.us-east-2.amazonaws.com/815490976597/gaanam-sqs'
+sqs = boto3.client('sqs', region_name=os.environ.get('AWS_DEFAULT_REGION', 'us-east-2'))
+queue_url = os.environ.get('SQS_QUEUE_URL')
 
 def send_message(msgBody):
     print(msgBody)
