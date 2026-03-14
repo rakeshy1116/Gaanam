@@ -1,3 +1,4 @@
+import logging
 import requests
 import urllib.parse
 import heapq
@@ -9,6 +10,12 @@ from sqs_util import *
 from dynamodb_util import *
 from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
 
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(name)s %(levelname)s %(message)s'
+)
+logger = logging.getLogger(__name__)
+
 app = Flask(__name__)
 app.secret_key = '18ea1408a5c87b8d120e9e5426dc79f56899a637433b88d43211973e1fd5f9c9'
 cors = CORS(app)
@@ -17,12 +24,6 @@ app.config['CORS_HEADERS'] = 'Content-Type'
 CLIENT_ID = 'dd1c295a293049a5970541fbf9a4f615'
 CLIENT_SECRET = '703c5ce72af34e95b926b9c6b81d7fec'
 REDIRECT_URI = 'http://127.0.0.1:5000/callback'
-# REDIRECT_URI = 'https://13.59.32.217/callback'
-
-# CLIENT_ID = '8f72e8cf8eea4ea88025d9ae2782205a'
-# CLIENT_SECRET = '72fff3f612d14669b5a04175f1d3983d'
-# REDIRECT_URI = 'http://13.59.32.217/callback'
-# REDIRECT_URI = 'http://localhost:3001/dashboard'
 
 AUTH_URL = 'https://accounts.spotify.com/authorize'
 TOKEN_URL = 'https://accounts.spotify.com/api/token'
@@ -36,7 +37,7 @@ def index():
 
 @app.route('/health', methods=['GET', "OPTIONS"])
 def health_check():
-    print("Health check")
+    logger.debug("Health check called")
     return jsonify({'status': 'ok'})
 
 @app.route('/login')
@@ -57,8 +58,9 @@ def login():
 @app.route('/callback')
 def callback():
     if 'error' in request.args:
-        return jsonify({"error": requests.args['error']})
-    
+        logger.warning("Spotify auth error: %s", request.args['error'])
+        return jsonify({"error": request.args['error']})
+
     if 'code' in request.args:
         req_body = {
             'code': request.args['code'],
@@ -73,14 +75,14 @@ def callback():
         token = token_info['access_token']
 
         user_id = get_user(token)
+        logger.info("User authenticated: %s", user_id)
         queue_msg_body = {
             'user_id': user_id,
             'access_token': token
         }
         send_message(queue_msg_body)
-        # return redirect('https://frontend.d3m1pixii726l5.amplifyapp.com/dashboard?user_id='+user_id)
         return redirect('http://localhost:3000/dashboard?user_id='+user_id)
-    
+
 def get_user(token):
     headers = {
         'Authorization': f"Bearer {token}"
@@ -92,28 +94,23 @@ def get_user(token):
 
 @app.route('/topSong/<time_range>/<user_id>')
 def get_topSong(time_range, user_id):
-    topSongResp = []
-    if time_range == 'short_term':
-        topSongResp = queryByPartKey("top_songs_short_term", user_id)
-    elif time_range == 'medium_term':
-        topSongResp = queryByPartKey("top_songs_medium_term", user_id)
-    else:
-        topSongResp = queryByPartKey("top_songs_long_term", user_id)
+    table_map = {
+        'short_term': 'top_songs_short_term',
+        'medium_term': 'top_songs_medium_term',
+        'long_term': 'top_songs_long_term',
+    }
+    table = table_map.get(time_range, 'top_songs_long_term')
+    topSongResp = queryByPartKey(table, user_id)
     output = []
     for currTrack in topSongResp:
-        top_song_name = currTrack['track_name']
-        top_song_id =   currTrack['track_id']
-        top_song_artist = currTrack['track_artist']
-        top_song_image = currTrack['track_image']
-        top_song_preview = currTrack['track_preview']
-        top_song = {
-            'name': top_song_name,
-            'id': top_song_id,
-            'artist': top_song_artist,
-            'image': top_song_image,
-            'preview': top_song_preview
-        }
-        output.append(top_song)
+        output.append({
+            'name': currTrack['track_name'],
+            'id': currTrack['track_id'],
+            'artist': currTrack['track_artist'],
+            'image': currTrack['track_image'],
+            'preview': currTrack['track_preview']
+        })
+    logger.info("Returned %d top songs (%s) for user %s", len(output), time_range, user_id)
     return jsonify(output)
 
 @app.route('/recommendations/<time_range>/<user_id>')
@@ -123,33 +120,35 @@ def get_recommendations(time_range, user_id):
     headers = {
         'Authorization': f"Bearer {access_token}"
     }
-    topSongResp = []
-    if time_range == 'short_term':
-        topSongResp = queryByPartKey("top_songs_short_term", user_id)
-    elif time_range == 'medium_term':
-        topSongResp = queryByPartKey("top_songs_medium_term", user_id)
-    else:
-        topSongResp = queryByPartKey("top_songs_long_term", user_id)
-    track_ids = []
-    for song in topSongResp:
-        track_ids.append(song['track_id'])
-    # print(f"https://api.spotify.com/v1/recommendations?seed_tracks={'%2C'.join(track_ids[:5])}")
-    response = requests.get(f"https://api.spotify.com/v1/recommendations?limit=5&seed_tracks={'%2C'.join(track_ids[:5])}", headers=headers)
+    table_map = {
+        'short_term': 'top_songs_short_term',
+        'medium_term': 'top_songs_medium_term',
+        'long_term': 'top_songs_long_term',
+    }
+    table = table_map.get(time_range, 'top_songs_long_term')
+    topSongResp = queryByPartKey(table, user_id)
+    track_ids = [song['track_id'] for song in topSongResp]
+    response = requests.get(
+        f"https://api.spotify.com/v1/recommendations?limit=5&seed_tracks={'%2C'.join(track_ids[:5])}",
+        headers=headers
+    )
     response_json = response.json()
     recommended_tracks = response_json['tracks']
-    output=[]
+    output = []
     for currTrack in recommended_tracks:
-        id = currTrack['id'] 
-        response1 = requests.get(f"https://api.spotify.com/v1/tracks/{id}", headers=headers)
-        current_Track = response1.json()
-        track = {
-            'id': current_Track['id'],
-            'name': current_Track['name'],
-            'artist': current_Track['artists'][0]['name'],
-            'image': current_Track['album']['images'][2]['url'],
-            'preview': current_Track['preview_url']
-        }
-        output.append(track)
+        track_id = currTrack['id']
+        response1 = requests.get(f"https://api.spotify.com/v1/tracks/{track_id}", headers=headers)
+        current_track = response1.json()
+        images = current_track['album'].get('images', [])
+        image_url = images[2]['url'] if len(images) > 2 else (images[0]['url'] if images else '')
+        output.append({
+            'id': current_track['id'],
+            'name': current_track['name'],
+            'artist': current_track['artists'][0]['name'],
+            'image': image_url,
+            'preview': current_track['preview_url']
+        })
+    logger.info("Returned %d recommendations (%s) for user %s", len(output), time_range, user_id)
     return jsonify(output)
 
 @app.route('/addTracks/<user_id>', methods=['POST'])
@@ -161,43 +160,31 @@ def add_tracks(user_id):
         'Authorization': f"Bearer {access_token}"
     }
     data = request.json
-    print(data)
-    # user_id = get_user()
-    # playlist_id = data['playlist_id']
     track_ids = data['tracks'].split(',')
-    track_ids1 = []
-    for track in track_ids:
-        track_ids1.append("spotify:track:"+track)
-    print(user_id, playlist_id, track_ids1)
+    track_uris = [f"spotify:track:{track}" for track in track_ids]
+    logger.info("Adding %d tracks to playlist %s for user %s", len(track_uris), playlist_id, user_id)
     url = f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks"
-    print(url)
-    req_body = {
-        'uris': track_ids1
-    }
+    req_body = {'uris': track_uris}
     response = requests.post(url, headers=headers, json=req_body)
-    print(response)
     return response.json()
 
 @app.route('/topArtist/<time_range>/<user_id>')
 def get_topArtist(time_range, user_id):
-    topArtistResp = []
-    if time_range == 'short_term':
-        topArtistResp = queryByPartKey("top_artists_short_term", user_id)
-    elif time_range == 'medium_term':
-        topArtistResp = queryByPartKey("top_artists_medium_term", user_id)
-    else:
-        topArtistResp = queryByPartKey("top_artists_long_term", user_id)
+    table_map = {
+        'short_term': 'top_artists_short_term',
+        'medium_term': 'top_artists_medium_term',
+        'long_term': 'top_artists_long_term',
+    }
+    table = table_map.get(time_range, 'top_artists_long_term')
+    topArtistResp = queryByPartKey(table, user_id)
     output = []
     for currArtist in topArtistResp:
-        top_artist_name = currArtist['artist_name']
-        top_artist_id = currArtist['artist_id']
-        top_artist_image = currArtist['track_image']
-        top_artist = {
-            'name': top_artist_name,
-            'id': top_artist_id,
-            'image': top_artist_image
-        }
-        output.append(top_artist)
+        output.append({
+            'name': currArtist['artist_name'],
+            'id': currArtist['artist_id'],
+            'image': currArtist['track_image']
+        })
+    logger.info("Returned %d top artists (%s) for user %s", len(output), time_range, user_id)
     return jsonify(output)
 
 @app.route('/metrics')
@@ -206,11 +193,10 @@ def metrics():
 
 @app.after_request
 def after_request(response):
-   if(request.path == '/metrics'):
+   if request.path == '/metrics':
        return response
    REQUEST_COUNT.labels(request.method, request.path.split("/")[1], response.status_code).inc()
    return response
 
 if __name__ == '__main__':
-    #app.run(debug=True, ssl_context="adhoc")
     app.run(debug=True)

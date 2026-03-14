@@ -1,56 +1,48 @@
+import logging
 import boto3
 import json
 
+logger = logging.getLogger(__name__)
+
 # Create SQS client
-sqs = boto3.client('sqs',region_name="us-east-2")
+sqs = boto3.client('sqs', region_name="us-east-2")
 queue_url = 'https://sqs.us-east-2.amazonaws.com/815490976597/gaanam-sqs'
 
 def send_message(msgBody):
-    print(msgBody)
+    logger.debug("Sending SQS message for user: %s", msgBody.get('user_id'))
     response = sqs.send_message(
-    QueueUrl=queue_url,
-    # DelaySeconds=10,
-    MessageAttributes={
-        'User': {
-            'DataType': 'String',
-            'StringValue': 'User info'
+        QueueUrl=queue_url,
+        MessageAttributes={
+            'User': {
+                'DataType': 'String',
+                'StringValue': 'User info'
+            },
         },
-    },
-    MessageBody=(
-        json.dumps(msgBody)
+        MessageBody=json.dumps(msgBody)
     )
-)
+    return response
 
 def receive_message():
     while True:
         response = sqs.receive_message(
-        QueueUrl=queue_url,
-        AttributeNames=[
-            'All'
-        ],
-        MaxNumberOfMessages=10,
-        MessageAttributeNames=[
-            'All'
-        ],
-        VisibilityTimeout=5,
-        WaitTimeSeconds=1
-    )
+            QueueUrl=queue_url,
+            AttributeNames=['All'],
+            MaxNumberOfMessages=10,
+            MessageAttributeNames=['All'],
+            VisibilityTimeout=5,
+            WaitTimeSeconds=1
+        )
         if 'Messages' in response:
             break
-        else:
-            print('Waiting for messages in queue')
-            continue
+        logger.debug("Waiting for messages in queue")
 
     message = response['Messages'][0]
     body = json.loads(message['Body'])
-    # print(body)
     receipt_handle = message['ReceiptHandle']
 
-    # Delete received message from queue
     sqs.delete_message(
         QueueUrl=queue_url,
         ReceiptHandle=receipt_handle
     )
-    # print('Received and deleted message: %s' % message)
+    logger.info("Received and deleted SQS message for user: %s", body.get('user_id'))
     return body
-
