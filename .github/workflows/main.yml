@@ -3,52 +3,84 @@ name: Build and Deploy to AWS EC2
 on:
   push:
     branches:
-      - main  
+      - main
 
 jobs:
-  build:
+  test-backend:
     runs-on: ubuntu-latest
-
     steps:
-    - name: Code Checkout
-      uses: actions/checkout@v4
+      - name: Code Checkout
+        uses: actions/checkout@v4
 
-    - name: Setup Python Environment
-      uses: actions/setup-python@v4 
+      - name: Setup Python Environment
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
 
-    - name: Install Dependencies
-      run: pip install -r requirements.txt
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
 
-    - name: Test collector
-      run: python3 collector_analyser/flask_collector_test.py
-    - name: Test analyser
-      run: python3 collector_analyser/flask_analyser_test_mock.py
-    - name: Test dynamodb_util
-      run: python3 collector_analyser/dynamodb_util_test.py
-    # - name: Test sqs_util
-    #   env:
-    #       aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-    #       aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-    #       aws-region: ${{ secrets.AWS_DEFAULT_REGION }}
-    #   run: python3 collector_analyser/sqs_util_test.py
+      - name: Test collector
+        run: python3 collector_analyser/flask_collector_test.py
 
-    - name: Copy Code files to EC2
-      run: |
-        mkdir -p ~/.ssh
-        echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
-        chmod 600 ~/.ssh/id_rsa
-        SSH_OPTIONS="-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa"
-        scp -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa collector_analyser/*.py ubuntu@${{ secrets.EC2_HOST }}:/home/ubuntu/
-        scp -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa ./requirements.txt ubuntu@${{ secrets.EC2_HOST }}:/home/ubuntu/ 
-        
-      env:
-        SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        EC2_HOST: ${{ secrets.EC2_HOST }}
+      - name: Test analyser
+        run: python3 collector_analyser/flask_analyser_test_mock.py
 
-    - name: Run Analyser on EC2
-      run: |
-        ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.EC2_HOST }} 'cd /home/ubuntu && pip3 install -r requirements.txt'
-        ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.EC2_HOST }} 'cd /home/ubuntu && pkill gunicorn'      
-      env:
-        SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        EC2_HOST: ${{ secrets.EC2_HOST }}
+      - name: Test dynamodb_util
+        run: python3 collector_analyser/dynamodb_util_test.py
+
+      - name: Test sqs_util
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+        run: python3 collector_analyser/sqs_util_test.py
+
+  test-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Run Frontend Unit Tests
+        run: npm test -- --watchAll=false --ci
+
+      - name: Build Frontend
+        run: npm run build
+        env:
+          CI: false
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend]
+    steps:
+      - name: Code Checkout
+        uses: actions/checkout@v4
+
+      - name: Copy Code files to EC2
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          scp -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa collector_analyser/*.py ubuntu@${{ secrets.EC2_HOST }}:/home/ubuntu/
+          scp -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa ./requirements.txt ubuntu@${{ secrets.EC2_HOST }}:/home/ubuntu/
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+
+      - name: Install Dependencies and Restart Analyser on EC2
+        run: |
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa ubuntu@${{ secrets.EC2_HOST }} 'pip3 install -r /home/ubuntu/requirements.txt'
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_rsa ubuntu@${{ secrets.EC2_HOST }} 'pkill gunicorn || true; cd /home/ubuntu && nohup gunicorn -w 2 -b 0.0.0.0:5000 flask_analyser:app > gunicorn.log 2>&1 &'
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
